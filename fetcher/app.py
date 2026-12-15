@@ -377,6 +377,8 @@ async def run_once() -> None:
     client = PCPPClient()
     with db() as conn:
         items = conn.execute("SELECT * FROM items ORDER BY id").fetchall()
+    if not items:
+        print("[config] no items configured — set ITEMS_JSON env var or add entries to items.yaml")
     for item in items:
         await asyncio.to_thread(fetch_item, client, item)
         await asyncio.sleep(2)  # be polite between fetches
@@ -508,6 +510,11 @@ def api_history(item_id: int, days: int = 180) -> dict:
         "days": days,
         "points": _daily_series(item_id, days),
     }
+
+
+@app.get("/")
+def root() -> dict:
+    return {"service": "price-tracker", "endpoints": ["/api/items", "/api/history/{item_id}", "/health"]}
 
 
 @app.get("/health")
