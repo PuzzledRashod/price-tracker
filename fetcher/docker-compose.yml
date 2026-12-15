@@ -1,0 +1,15 @@
+services:
+  price-tracker:
+    build: .
+    container_name: price-tracker
+    ports:
+      - "${PORT:-8017}:8017"
+    environment:
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+      - ITEMS_JSON=${ITEMS_JSON:-}
+      - POLL_MINUTES=${POLL_MINUTES:-180}
+      - ALERT_COOLDOWN_HOURS=${ALERT_COOLDOWN_HOURS:-6}
+      - DEFAULT_ALERT_PCT=${DEFAULT_ALERT_PCT:-5}
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

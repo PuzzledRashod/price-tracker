@@ -1,0 +1,13 @@
+# Tracked items — sample file (ships empty so the repo stays personal-data-free).
+#
+# Two ways to configure items:
+#   1. Edit this file and run locally (python app.py).
+#   2. Set the ITEMS_JSON environment variable (e.g. in Portainer's stack
+#      environment) to a JSON array — it overrides this file entirely:
+#      [{"name":"...","url":"https://pcpartpicker.com/product/<id>/...","category":"gpu","alert_pct":5}]
+#
+# Find product URLs with:  python app.py search "<part name>"
+
+poll_minutes: 180   # how often to check prices (ignored when ITEMS_JSON is set; use POLL_MINUTES)
+
+items: []
