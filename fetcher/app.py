@@ -7,6 +7,7 @@ Run:  python app.py            (serve API + poll loop)
 from __future__ import annotations
 
 import asyncio
+from html import unescape
 import json
 from contextlib import asynccontextmanager
 import os
@@ -120,7 +121,7 @@ class PCPPClient:
         else:
             m = re.search(r"<title>([^<|]+)", html)
             title = m.group(1).strip() if m else ""
-        return {"url": r.url, "title": title, "charts": charts}
+        return {"url": r.url, "title": title, "charts": charts, "offers": _extract_offers(html)}
 
 
 def _extract_js_array(html: str, var_name: str) -> list | None:
@@ -156,6 +157,41 @@ def _extract_js_array(html: str, var_name: str) -> list | None:
                     return json.loads(html[i : j + 1])
         j += 1
     return None
+
+
+def _extract_offers(html: str) -> list[dict]:
+    """Parse the retailer offer table -> [{retailer, price_cents, in_stock: bool|None}]."""
+    i = html.find("th__availability")
+    if i < 0:
+        return []
+    tstart = html.rfind("<table", 0, i)
+    tend = html.find("</table>", i)
+    if tstart < 0 or tend < 0:
+        return []
+    offers: list[dict] = []
+    for row in re.findall(r"<tr>.*?</tr>", html[tstart:tend], re.S):
+        m_price = re.search(r'td__base[^>]*>\s*\$([\d,]+(?:\.\d+)?)', row)
+        if not m_price:
+            continue
+        m_name = re.search(r'alt="([^"]+)"', row) or re.search(r'data-merchant-tag="([^"]+)"', row)
+        if not m_name:
+            continue
+        m_av = re.search(r"td__availability--(\w+)", row)
+        m_txt = re.search(r'td__availability[^>]*>\s*([^<]*)', row)
+        cls = (m_av.group(1) if m_av else "").lower()
+        txt = (m_txt.group(1) if m_txt else "").strip().lower()
+        if "outofstock" in cls or "out of stock" in txt:
+            in_stock = False
+        elif "instock" in cls or "in stock" in txt:
+            in_stock = True
+        else:
+            in_stock = None
+        offers.append({
+            "retailer": unescape(m_name.group(1)).strip(),
+            "price_cents": int(round(float(m_price.group(1).replace(",", "")) * 100)),
+            "in_stock": in_stock,
+        })
+    return offers
 
 
 def latest_per_retailer(charts: list) -> dict[str, tuple[int, int]]:
@@ -228,6 +264,9 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_snapshots_item ON snapshots(item_id, ts_ms);
             """
         )
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(snapshots)")}
+        if "in_stock" not in cols:
+            conn.execute("ALTER TABLE snapshots ADD COLUMN in_stock INTEGER")
 
 
 def product_id_from(url_or_id: str) -> str:
@@ -293,11 +332,27 @@ def fetch_item(client: PCPPClient, item: sqlite3.Row) -> dict | None:
                 rows,
             )
 
+    offers = product.get("offers") or []
+    in_stock_offers = [o for o in offers if o["in_stock"] is True]
     latest = latest_per_retailer(charts)
-    if not latest:
+    if in_stock_offers:
+        best = min(in_stock_offers, key=lambda o: o["price_cents"])
+        price, retailer, stock, ts_ms = best["price_cents"], best["retailer"], 1, now_ms
+    elif offers:
+        best = min(offers, key=lambda o: o["price_cents"])
+        price, retailer, stock, ts_ms = best["price_cents"], best["retailer"], 0, now_ms
+    elif latest:
+        retailer, (ts_ms, price) = min(latest.items(), key=lambda kv: kv[1][1])
+        stock = None
+    else:
+        print(f"[fetch] {item['name']}: no price data")
         return None
-    retailer, (ts_ms, price) = min(latest.items(), key=lambda kv: kv[1][1])
-    retailers_json = json.dumps({r: {"ts": t, "price": p} for r, (t, p) in latest.items()})
+    if offers:
+        retailers_json = json.dumps(
+            {o["retailer"]: {"price": o["price_cents"], "in_stock": o["in_stock"]} for o in offers}
+        )
+    else:
+        retailers_json = json.dumps({r: {"ts": t, "price": p} for r, (t, p) in latest.items()})
 
     with db() as conn:
         prev = conn.execute(
@@ -305,8 +360,8 @@ def fetch_item(client: PCPPClient, item: sqlite3.Row) -> dict | None:
             (item["id"],),
         ).fetchone()
         conn.execute(
-            "INSERT INTO snapshots(item_id, ts_ms, min_cents, min_retailer, retailers_json) VALUES(?,?,?,?,?)",
-            (item["id"], now_ms, price, retailer, retailers_json),
+            "INSERT INTO snapshots(item_id, ts_ms, min_cents, min_retailer, retailers_json, in_stock) VALUES(?,?,?,?,?,?)",
+            (item["id"], now_ms, price, retailer, retailers_json, stock),
         )
 
     result = {
@@ -314,7 +369,7 @@ def fetch_item(client: PCPPClient, item: sqlite3.Row) -> dict | None:
         "retailer": retailer, "ts_ms": ts_ms, "prev": dict(prev) if prev else None,
     }
 
-    if prev is not None and price < prev["min_cents"]:
+    if stock == 1 and prev is not None and price < prev["min_cents"]:
         drop_pct = (prev["min_cents"] - price) / prev["min_cents"] * 100
         threshold = item["alert_pct"] if item["alert_pct"] is not None else DEFAULT_ALERT_PCT
         if drop_pct >= threshold and _alert_allowed(item["id"], price):
@@ -463,7 +518,7 @@ def api_items() -> list[dict]:
         out = []
         for item in items:
             snap = conn.execute(
-                "SELECT ts_ms, min_cents, min_retailer, retailers_json FROM snapshots "
+                "SELECT ts_ms, min_cents, min_retailer, retailers_json, in_stock FROM snapshots "
                 "WHERE item_id=? ORDER BY ts_ms DESC LIMIT 1",
                 (item["id"],),
             ).fetchone()
@@ -485,7 +540,7 @@ def api_items() -> list[dict]:
                 "name": item["name"],
                 "category": item["category"],
                 "url": item["url"],
-                "current": {"price": current, "retailer": snap["min_retailer"], "ts": snap["ts_ms"]},
+                "current": {"price": current, "retailer": snap["min_retailer"], "ts": snap["ts_ms"], "in_stock": snap["in_stock"]},
                 "change_24h": _change_pct(item["id"], 1, current),
                 "change_7d": _change_pct(item["id"], 7, current),
                 "change_30d": _change_pct(item["id"], 30, current),

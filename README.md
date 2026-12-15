@@ -21,9 +21,11 @@ fetcher/data/prices.db  # SQLite (created at runtime, gitignored)
 - Backfills ~120 days of per-retailer price history on first run, then keeps
   appending. History is stored at day granularity (PCPartPicker anchors chart
   timestamps to request time, so exact-timestamp dedupe is impossible).
-- On each poll, compares the current lowest price to the previous snapshot.
-  A drop of >= `alert_pct` (default 5%) fires a Discord alert, with a 6h
-  cooldown unless the new price is lower than the last alerted price.
+- On each poll, parses the retailer offer table: the current price is the
+  lowest **in-stock** offer. If nothing is in stock, the lowest listed price is
+  shown flagged out-of-stock. A drop of >= `alert_pct` (default 5%) **in an
+  in-stock offer** fires a Discord alert, with a 6h cooldown unless the new
+  price is lower than the last alerted price.
 - Adding/editing items in `items.yaml` is picked up on the next poll — no restart.
 
 ## Run locally
@@ -73,7 +75,7 @@ Environment (docker-compose passes these through):
 
 ## API
 
-- `GET /api/items` — all items: current price/retailer, 24h/7d/30d change %,
+- `GET /api/items` — all items: current price/retailer/in_stock, 24h/7d/30d change %,
   90d low/high, daily-min sparkline (90 pts), last alert.
 - `GET /api/history/<id>?days=180` — daily low series for one item.
 - `GET /health`
@@ -86,10 +88,11 @@ Copy URL -> set as `DISCORD_WEBHOOK_URL`.
 ## Homarr widget
 
 `homarr-widget.json` is a validated Homarr custom widget definition (v2 schema).
-In Homarr: Boards -> edit board -> Add widget -> Custom JSX -> import/paste the
-definition. Set the source **baseUrl** to wherever this service runs
-(e.g. `http://YOUR-NAS-IP:8017`). Renders: price, retailer, 24h/7d/30d drop
-badges, 90-day sparkline, low price, last-alert line, link to PCPartPicker.
+In Homarr: Management -> Custom Widgets -> Import -> paste the definition. Set
+the source **baseUrl** to wherever this service runs (e.g.
+`http://YOUR-NAS-IP:8017`). Then edit a board -> Add widget -> **Custom API** ->
+pick Price Tracker. Renders: price + in/out-of-stock badge, retailer,
+24h/7d/30d drop badges, 90-day sparkline, low price, last-alert line, link.
 
 ## Notes / limits
 
@@ -98,5 +101,5 @@ badges, 90-day sparkline, low price, last-alert line, link to PCPartPicker.
 - ~120 days of retro history comes from PCPartPicker's product-page chart;
   anything older accumulates from your own polling.
 - Some products have empty price charts on PCPartPicker (skipped gracefully).
-- Gray-market retailers (e.g. MemoryC) can show 2x outlier prices — they never
-  affect the "current lowest" (min across retailers), only the high stat.
+- Gray-market retailers (e.g. MemoryC) can show 2x outlier prices — they only
+  affect the current price if they are the cheapest in-stock offer.
