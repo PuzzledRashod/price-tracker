@@ -540,7 +540,10 @@ def api_items() -> list[dict]:
                 "name": item["name"],
                 "category": item["category"],
                 "url": item["url"],
-                "current": {"price": current, "retailer": snap["min_retailer"], "ts": snap["ts_ms"], "in_stock": snap["in_stock"]},
+                "current": {
+                    "price": current, "retailer": snap["min_retailer"], "ts": snap["ts_ms"],
+                    "in_stock": None if snap["in_stock"] is None else bool(snap["in_stock"]),
+                },
                 "change_24h": _change_pct(item["id"], 1, current),
                 "change_7d": _change_pct(item["id"], 7, current),
                 "change_30d": _change_pct(item["id"], 30, current),
