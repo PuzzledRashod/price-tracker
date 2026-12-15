@@ -286,20 +286,47 @@ def load_items_config() -> list[dict]:
 
 
 def sync_items_from_config() -> None:
-    """Insert any config items not yet in the DB (config edits need no restart)."""
+    """Reconcile the DB with config — config is the source of truth when non-empty.
+
+    Add = new entry, remove = entry gone, edit = fields updated. An empty config
+    (unset ITEMS_JSON + empty items.yaml) is a deliberate no-op: never wipe the DB.
+    """
+    entries = load_items_config()
+    if not entries:
+        return
+    now_ms = int(time.time() * 1000)
     with db() as conn:
-        existing = {r["product_id"] for r in conn.execute("SELECT product_id FROM items")}
-        for entry in load_items_config():
+        existing = {r["product_id"]: r["id"] for r in conn.execute("SELECT id, product_id FROM items")}
+        wanted: set[str] = set()
+        for entry in entries:
             url = entry.get("url") or ""
             pid = product_id_from(url)
-            if not pid or pid in existing:
+            if not pid:
                 continue
-            conn.execute(
-                "INSERT INTO items(name, product_id, url, category, alert_pct, added_ms) VALUES(?,?,?,?,?,?)",
-                (entry.get("name", pid), pid, url, entry.get("category", ""),
-                 entry.get("alert_pct"), int(time.time() * 1000)),
-            )
-            existing.add(pid)
+            wanted.add(pid)
+            if pid in existing:
+                conn.execute(
+                    "UPDATE items SET name=?, url=?, category=?, alert_pct=? WHERE id=?",
+                    (entry.get("name", pid), url, entry.get("category", ""),
+                     entry.get("alert_pct"), existing[pid]),
+                )
+            else:
+                cur = conn.execute(
+                    "INSERT INTO items(name, product_id, url, category, alert_pct, added_ms) VALUES(?,?,?,?,?,?)",
+                    (entry.get("name", pid), pid, url, entry.get("category", ""),
+                     entry.get("alert_pct"), now_ms),
+                )
+                existing[pid] = cur.lastrowid
+        if not wanted:
+            print("[config] no valid entries (missing url?) — leaving DB untouched")
+            return
+        for pid, item_id in existing.items():
+            if pid in wanted:
+                continue
+            for table in ("history", "snapshots", "alerts"):
+                conn.execute(f"DELETE FROM {table} WHERE item_id=?", (item_id,))
+            conn.execute("DELETE FROM items WHERE id=?", (item_id,))
+            print(f"[config] removed stale item {pid}")
 
 
 # ---------------------------------------------------------------- fetching
