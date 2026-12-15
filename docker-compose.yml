@@ -1,6 +1,8 @@
 services:
   price-tracker:
-    build: .
+    build:
+      context: ./fetcher
+      dockerfile: Dockerfile
     container_name: price-tracker
     ports:
       - "${PORT:-8017}:8017"

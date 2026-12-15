@@ -4,14 +4,14 @@ Self-hosted price tracker for PC parts (GPUs, RAM, SSDs, ...). Data from
 PCPartPicker, alerts via Discord webhook, dashboard via a Homarr custom widget.
 
 ```
+docker-compose.yml   # repo root (Portainer-friendly default path)
 fetcher/
   app.py             # fetcher + REST API + Discord alerts (single file)
-  items.yaml         # tracked items + poll interval  <-- edit this
+  items.yaml         # tracked items + poll interval  <-- edit this (or use ITEMS_JSON)
   requirements.txt
   Dockerfile
-  docker-compose.yml
 homarr-widget.json   # validated Homarr custom widget definition
-data/prices.db       # SQLite (created at runtime)
+fetcher/data/prices.db  # SQLite (created at runtime, gitignored)
 ```
 
 ## How it works
@@ -36,6 +36,8 @@ python app.py fetch-once    # one fetch pass, no server
 ```
 
 ## Run with Docker
+
+From the repo root (the compose file builds `./fetcher`):
 
 ```
 docker compose up -d --build
